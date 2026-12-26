@@ -23,7 +23,7 @@ st.set_page_config(
 DB_FILE = "smartcohort.db"
 
 def init_db():
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, check_same_thread=False)
     c = conn.cursor()
     c.execute("""
         CREATE TABLE IF NOT EXISTS dataset_uploads (
@@ -50,7 +50,7 @@ def init_db():
     conn.close()
 
 def save_dataset_to_db(name, records, k, outliers, sil_score, df_to_store):
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, check_same_thread=False)
     c = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     c.execute("""
@@ -62,7 +62,7 @@ def save_dataset_to_db(name, records, k, outliers, sil_score, df_to_store):
     conn.close()
 
 def delete_dataset_from_db(name):
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, check_same_thread=False)
     c = conn.cursor()
     c.execute("DELETE FROM dataset_uploads WHERE dataset_name = ?", (name,))
     c.execute("DELETE FROM prediction_logs WHERE dataset_name = ?", (name,))
@@ -70,7 +70,7 @@ def delete_dataset_from_db(name):
     conn.close()
 
 def save_prediction_to_db(ds_name, note, summary, cohort):
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, check_same_thread=False)
     c = conn.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     c.execute("""
@@ -185,7 +185,7 @@ with top_col1:
 with top_col2:
     st.write("")
     mode_label = "☀️ Light Mode" if st.session_state.dark_mode else "🌙 Dark Mode"
-    if st.button(mode_label, use_container_width=True):
+    if st.button(mode_label, width='stretch'):
         st.session_state.dark_mode = not st.session_state.dark_mode
         st.rerun()
 
@@ -261,7 +261,7 @@ st.markdown(f"""
     </style>
 """, unsafe_allow_html=True)
 
-# --- SIDEBAR: TOP ARROWS, UPLOAD, AUTO-DELETE ON 'X' ---
+# --- SIDEBAR: TOP ARROWS, UPLOAD, DIRECT DB SAVE ---
 with st.sidebar:
     arr1, arr2, arr3 = st.columns([1, 2, 1])
     with arr1:
@@ -271,7 +271,7 @@ with st.sidebar:
             help="Previous Dataset Analysis",
             on_click=prev_dataset,
             disabled=(st.session_state.history_idx <= 0),
-            use_container_width=True
+            width='stretch'
         )
     with arr2:
         total_ds = len(st.session_state.dataset_history)
@@ -284,13 +284,14 @@ with st.sidebar:
             help="Next Dataset Analysis",
             on_click=next_dataset,
             disabled=(st.session_state.history_idx >= len(st.session_state.dataset_history) - 1),
-            use_container_width=True
+            width='stretch'
         )
 
     st.divider()
     st.subheader("📂 Dataset Upload & Database")
     uploaded_file = st.file_uploader("Choose a CSV File", type=["csv"])
     
+    # Auto-delete when user clicks 'X' on uploaded file
     if uploaded_file is None and st.session_state.last_uploaded_name is not None:
         removed_name = st.session_state.last_uploaded_name
         st.session_state.dataset_history = [
@@ -307,7 +308,7 @@ with st.sidebar:
     db_eps = st.slider("DBSCAN Epsilon (eps)", 0.2, 3.0, 1.2, 0.1)
     db_min_samples = st.slider("DBSCAN Min Samples", 3, 20, 6)
     
-    analyze_clicked = st.button("🚀 Analyze, Predict & Save", type="primary", use_container_width=True)
+    analyze_clicked = st.button("🚀 Analyze, Predict & Save", type="primary", width='stretch')
 
     if analyze_clicked:
         if uploaded_file is not None:
@@ -319,19 +320,18 @@ with st.sidebar:
             st.session_state.dataset_history.append({"name": uploaded_file.name, "df": new_df, "is_default": False})
             st.session_state.history_idx = len(st.session_state.dataset_history) - 1
             st.session_state.last_uploaded_name = uploaded_file.name
-            st.session_state.save_trigger = True
-            st.rerun()
+            st.session_state.pending_db_save = True
         elif st.session_state.history_idx >= 0:
-            st.session_state.save_trigger = True
+            st.session_state.pending_db_save = True
         else:
             st.warning("Please select a CSV file first.")
 
     b_col1, b_col2 = st.columns(2)
     with b_col1:
-        if st.button("📋 Raw Data", use_container_width=True):
+        if st.button("📋 Raw Data", width='stretch'):
             st.session_state.show_raw = not st.session_state.show_raw
     with b_col2:
-        if st.button("🔄 Reset", use_container_width=True):
+        if st.button("🔄 Reset", width='stretch'):
             try:
                 init_df = pd.read_csv("customer_shopping_behavior.csv").drop_duplicates()
                 st.session_state.dataset_history = [{"name": "customer_shopping_behavior.csv", "df": init_df, "is_default": True}]
@@ -351,7 +351,7 @@ active_ds_name = active_entry["name"]
 
 if st.session_state.show_raw:
     with st.expander(f"📋 Raw Preview — {active_ds_name}", expanded=True):
-        st.dataframe(raw_df.head(50), use_container_width=True)
+        st.dataframe(raw_df.head(50), width='stretch')
 
 # --- PREPARE FEATURES ---
 is_retail_schema = all(col in raw_df.columns for col in ['Customer ID', 'Age', 'Purchase Amount (₹)', 'Frequency of Purchases'])
@@ -448,10 +448,11 @@ work_df, scaler, kmeans, persona_map, kmeans_sil, dbscan_sil, outliers_count, db
     raw_df, is_retail_schema, tuple(selected_features), k_clusters, db_eps, db_min_samples
 )
 
-if st.session_state.get("save_trigger", False):
+# --- IMMEDIATE DATABASE SAVE (NO RERUN BLOCKING) ---
+if st.session_state.get("pending_db_save", False):
     save_dataset_to_db(active_ds_name, len(work_df), k_clusters, outliers_count, kmeans_sil, work_df)
-    st.toast(f"✅ '{active_ds_name}' saved to SQLite Database!", icon="🗄️")
-    st.session_state.save_trigger = False
+    st.session_state.pending_db_save = False
+    st.success(f"✅ Dataset **'{active_ds_name}'** ({len(work_df):,} records) analyzed & saved to SQLite Database!")
 
 # --- TOP KPIS ---
 st.caption(f"Active Dataset: **{active_ds_name}** | Database: **SQLite (`smartcohort.db`)**")
@@ -476,13 +477,12 @@ tab_dash, tab_pred, tab_km, tab_db, tab_sum, tab_sql = st.tabs([
     "🗄️ Database Records"
 ])
 
-# === TAB 1: REDESIGNED ANALYTICS DASHBOARD (SUITABLE DIVERSE CHARTS) ===
+# === TAB 1: ANALYTICS DASHBOARD ===
 with tab_dash:
     st.subheader(f"📊 Behavioral Analytics Dashboard — {active_ds_name}")
     if is_retail_schema:
         d1, d2 = st.columns(2)
         with d1:
-            # 1. Donut Chart for E-Commerce Store Market Share
             store_counts = raw_df[raw_df['Online/Offline'] == 'Online']['Online Store'].value_counts().reset_index()
             fig_store = px.pie(
                 store_counts, names='Online Store', values='count',
@@ -492,10 +492,9 @@ with tab_dash:
             )
             fig_store.update_traces(textposition='inside', textinfo='percent+label')
             fig_store.update_layout(paper_bgcolor=chart_bg, showlegend=False)
-            st.plotly_chart(fig_store, use_container_width=True)
+            st.plotly_chart(fig_store, width='stretch')
             
         with d2:
-            # 2. Horizontal Bar Chart with Direct Data Labels for Payment Methods
             pay_counts = raw_df['Payment Method'].value_counts().reset_index().sort_values(by='count', ascending=True)
             fig_pay = px.bar(
                 pay_counts, x='count', y='Payment Method', orientation='h',
@@ -505,11 +504,10 @@ with tab_dash:
             )
             fig_pay.update_traces(textposition='outside')
             fig_pay.update_layout(paper_bgcolor=chart_bg, showlegend=False, xaxis_title="Transactions", yaxis_title="")
-            st.plotly_chart(fig_pay, use_container_width=True)
+            st.plotly_chart(fig_pay, width='stretch')
             
         d3, d4 = st.columns(2)
         with d3:
-            # 3. Violin Distribution Plot for Gender Spend Spread Across Cohorts
             fig_gender = px.violin(
                 work_df, x='Cohort_Segment', y='Total Spend (₹)', color='Gender',
                 box=True, points=False,
@@ -517,10 +515,9 @@ with tab_dash:
                 title="Spending Distribution by Gender & Cohort (₹)", template=plotly_tpl
             )
             fig_gender.update_layout(paper_bgcolor=chart_bg)
-            st.plotly_chart(fig_gender, use_container_width=True)
+            st.plotly_chart(fig_gender, width='stretch')
             
         with d4:
-            # 4. Multi-Line Trend Chart: Average Spend Across Age Groups by Category
             age_df = raw_df.copy()
             age_df['Age_Group'] = pd.cut(age_df['Age'], bins=[17, 25, 35, 45, 55, 80], labels=['18-25', '26-35', '36-45', '46-55', '56+'])
             age_cat = age_df.groupby(['Age_Group', 'Category'], observed=False)['Purchase Amount (₹)'].mean().reset_index()
@@ -531,9 +528,8 @@ with tab_dash:
                 title="Avg Order Value Trend by Age Bracket & Category (₹)", template=plotly_tpl
             )
             fig_line.update_layout(paper_bgcolor=chart_bg)
-            st.plotly_chart(fig_line, use_container_width=True)
+            st.plotly_chart(fig_line, width='stretch')
     else:
-        # Dynamic Diverse Suite for Any Uploaded CSV (HR, Finance, Sales, etc.)
         d1, d2 = st.columns(2)
         with d1:
             fig_donut = px.pie(
@@ -543,7 +539,7 @@ with tab_dash:
             )
             fig_donut.update_traces(textposition='inside', textinfo='percent+label')
             fig_donut.update_layout(paper_bgcolor=chart_bg, showlegend=False)
-            st.plotly_chart(fig_donut, use_container_width=True)
+            st.plotly_chart(fig_donut, width='stretch')
             
         with d2:
             fig_violin = px.violin(
@@ -552,7 +548,7 @@ with tab_dash:
                 title=f"{selected_features[0]} Distribution Across Cohorts", template=plotly_tpl
             )
             fig_violin.update_layout(paper_bgcolor=chart_bg, showlegend=False)
-            st.plotly_chart(fig_violin, use_container_width=True)
+            st.plotly_chart(fig_violin, width='stretch')
 
         d3, d4 = st.columns(2)
         with d3:
@@ -562,7 +558,7 @@ with tab_dash:
                 title=f"Correlation: {selected_features[0]} vs {selected_features[1]}", template=plotly_tpl
             )
             fig_scatter.update_layout(paper_bgcolor=chart_bg)
-            st.plotly_chart(fig_scatter, use_container_width=True)
+            st.plotly_chart(fig_scatter, width='stretch')
             
         with d4:
             cat_cols = [c for c in raw_df.select_dtypes(include=['object']).columns if 1 < raw_df[c].nunique() <= 15]
@@ -575,7 +571,7 @@ with tab_dash:
                 )
                 fig_cat.update_traces(textposition='outside')
                 fig_cat.update_layout(paper_bgcolor=chart_bg, showlegend=False)
-                st.plotly_chart(fig_cat, use_container_width=True)
+                st.plotly_chart(fig_cat, width='stretch')
             else:
                 fig_area_feat = px.area(
                     work_df.sort_values(by=selected_features[0]).reset_index(),
@@ -583,7 +579,7 @@ with tab_dash:
                     title=f"{selected_features[1]} Progression Curve", template=plotly_tpl
                 )
                 fig_area_feat.update_layout(paper_bgcolor=chart_bg)
-                st.plotly_chart(fig_area_feat, use_container_width=True)
+                st.plotly_chart(fig_area_feat, width='stretch')
 
 # === TAB 2: LIVE COHORT PREDICTOR ===
 with tab_pred:
@@ -600,8 +596,8 @@ with tab_pred:
             user_vals.append(val)
         
         btn_c1, btn_c2 = st.columns(2)
-        pred_btn = btn_c1.button("Predict & Save 🚀", type="primary", use_container_width=True)
-        if btn_c2.button("🧹 Clear Form", use_container_width=True):
+        pred_btn = btn_c1.button("Predict & Save 🚀", type="primary", width='stretch')
+        if btn_c2.button("🧹 Clear Form", width='stretch'):
             st.rerun()
 
     with c_out:
@@ -634,16 +630,16 @@ with tab_km:
     if view == "3D Interactive PCA":
         fig = px.scatter_3d(work_df, x='PCA1', y='PCA2', z='PCA3', color='Cohort_Segment', template=plotly_tpl, height=550)
         fig.update_layout(paper_bgcolor=chart_bg)
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
     elif view == "2D PCA Plot":
         fig = px.scatter(work_df, x='PCA1', y='PCA2', color='Cohort_Segment', template=plotly_tpl, height=500)
         fig.update_layout(paper_bgcolor=chart_bg)
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
     else:
         inertias = [KMeans(n_clusters=k, random_state=42, n_init=10).fit(X_scaled).inertia_ for k in range(1, 10)]
         fig_e = go.Figure(data=go.Scatter(x=list(range(1, 10)), y=inertias, mode='lines+markers', line=dict(color=accent)))
         fig_e.update_layout(title="Elbow Method for Optimal K", xaxis_title="Clusters (K)", yaxis_title="Inertia", template=plotly_tpl, paper_bgcolor=chart_bg)
-        st.plotly_chart(fig_e, use_container_width=True)
+        st.plotly_chart(fig_e, width='stretch')
 
 # === TAB 4: DBSCAN OUTLIERS ===
 with tab_db:
@@ -651,14 +647,14 @@ with tab_db:
     work_df['DBSCAN_Status'] = work_df['DBSCAN_Cluster'].apply(lambda x: 'Outlier (-1)' if x == -1 else f'Dense Group {x}')
     fig_db = px.scatter(work_df, x='PCA1', y='PCA2', color='DBSCAN_Status', template=plotly_tpl, height=480)
     fig_db.update_layout(paper_bgcolor=chart_bg)
-    st.plotly_chart(fig_db, use_container_width=True)
-    st.dataframe(work_df[work_df['DBSCAN_Cluster'] == -1][selected_features + ['DBSCAN_Status']], use_container_width=True)
+    st.plotly_chart(fig_db, width='stretch')
+    st.dataframe(work_df[work_df['DBSCAN_Cluster'] == -1][selected_features + ['DBSCAN_Status']], width='stretch')
 
 # === TAB 5: SUMMARY & EXPORT ===
 with tab_sum:
     st.subheader("📥 Cohort Profiling & Export")
     summary = work_df.groupby('Cohort_Segment')[selected_features].mean().round(1).reset_index()
-    st.dataframe(summary, use_container_width=True)
+    st.dataframe(summary, width='stretch')
     
     c_b1, c_b2 = st.columns(2)
     with c_b1:
@@ -668,12 +664,12 @@ with tab_sum:
             "DBSCAN": [str(db_groups_count), str(outliers_count), f"{dbscan_sil:.3f}"]
         }))
     with c_b2:
-        st.download_button("📥 Download Segmented CSV", work_df.to_csv(index=False).encode('utf-8'), "SmartCohort_Output.csv", "text/csv", use_container_width=True)
+        st.download_button("📥 Download Segmented CSV", work_df.to_csv(index=False).encode('utf-8'), "SmartCohort_Output.csv", "text/csv", width='stretch')
 
 # === TAB 6: SQLITE DATABASE RECORDS ===
 with tab_sql:
     st.subheader("🗄️ Database Visual Analytics & Stored Records (`smartcohort.db`)")
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, check_same_thread=False)
     uploads_history = pd.read_sql_query("SELECT * FROM dataset_uploads ORDER BY id ASC", conn)
     preds_history = pd.read_sql_query("SELECT * FROM prediction_logs ORDER BY id DESC", conn)
     conn.close()
@@ -696,7 +692,7 @@ with tab_sql:
             template=plotly_tpl,
             paper_bgcolor=chart_bg
         )
-        st.plotly_chart(fig_radar, use_container_width=True)
+        st.plotly_chart(fig_radar, width='stretch')
 
     with db_c2:
         sun_df = work_df.copy()
@@ -709,7 +705,7 @@ with tab_sql:
             template=plotly_tpl
         )
         fig_sun.update_layout(paper_bgcolor=chart_bg)
-        st.plotly_chart(fig_sun, use_container_width=True)
+        st.plotly_chart(fig_sun, width='stretch')
 
     if len(uploads_history) > 0:
         fig_area = px.area(
@@ -722,16 +718,16 @@ with tab_sql:
             template=plotly_tpl
         )
         fig_area.update_layout(paper_bgcolor=chart_bg)
-        st.plotly_chart(fig_area, use_container_width=True)
+        st.plotly_chart(fig_area, width='stretch')
 
     st.markdown("**1. Analyzed Datasets History (`dataset_uploads`)**")
-    st.dataframe(uploads_history.sort_values(by='id', ascending=False), use_container_width=True)
+    st.dataframe(uploads_history.sort_values(by='id', ascending=False), width='stretch')
     
     st.markdown("**2. Individual Predictions Saved in Database (`prediction_logs`)**")
-    st.dataframe(preds_history, use_container_width=True)
+    st.dataframe(preds_history, width='stretch')
 
     if st.button("🗑️ Clear All Database Records", type="secondary"):
-        conn = sqlite3.connect(DB_FILE)
+        conn = sqlite3.connect(DB_FILE, check_same_thread=False)
         c = conn.cursor()
         c.execute("DELETE FROM dataset_uploads")
         c.execute("DELETE FROM prediction_logs")
